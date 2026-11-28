@@ -248,10 +248,38 @@ class TestMeta:
                 {"flag", "x"},
                 id="read-from-capture-before-assignment",
             ),
+            pytest.param(
+                "{% if flag %}{% with x = 7 %}{{ x }}{% endwith %}"
+                "{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"flag"},
+                id="shadowed-in-inner-scope",
+            ),
+            pytest.param(
+                "{% if flag %}{% for item in items %}{{ x }}{% endfor %}"
+                "{% set x = 1 %}{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"flag", "items", "x"},
+                id="read-from-loop-before-assignment",
+            ),
+            pytest.param(
+                "{% if first %}{% set x = 1 %}"
+                "{% elif second %}{% set x = 2 %}"
+                "{% elif third %}{% set x = 3 %}"
+                "{% else %}{% set x = 4 %}{% endif %}{{ x }}",
+                {"first", "second", "third"},
+                id="multiple-elif-arms",
+            ),
         ],
     )
     def test_find_undeclared_variables_in_if(self, env, template, expected):
         assert meta.find_undeclared_variables(env.parse(template)) == expected
+
+    def test_if_assignment_can_capture_context_value(self, env):
+        template = env.from_string(
+            "{% if flag %}{% set x %}{{ x }}{% endset %}"
+            "{% else %}{% set x = 2 %}{% endif %}{{ x }}"
+        )
+        assert template.render(flag=True, x=9) == "9"
+        assert template.render(flag=False, x=9) == "2"
 
     def test_find_refererenced_templates(self, env):
         ast = env.parse('{% extends "layout.html" %}{% include helper %}')
