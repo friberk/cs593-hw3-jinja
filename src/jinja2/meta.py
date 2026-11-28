@@ -6,14 +6,124 @@ import typing as t
 
 from . import nodes
 from .compiler import CodeGenerator
+from .compiler import find_undeclared
 from .compiler import Frame
+from .idtracking import FrameSymbolVisitor
+from .idtracking import Symbols
+from .idtracking import VAR_LOAD_RESOLVE
 
 if t.TYPE_CHECKING:
     from .environment import Environment
 
 
+class _ContextSymbols(Symbols):
+    """Distinguish conditional fallback loads from reads of a context value."""
+
+    _scoped_nodes = (
+        nodes.AssignBlock,
+        nodes.CallBlock,
+        nodes.FilterBlock,
+        nodes.For,
+        nodes.Macro,
+        nodes.OverlayScope,
+        nodes.Scope,
+        nodes.With,
+    )
+
+    def __init__(
+        self, parent: t.Optional[Symbols] = None, level: t.Optional[int] = None
+    ) -> None:
+        super().__init__(parent, level)
+        self.definite_stores: t.Set[str] = set()
+        self.early_reads: t.Set[str] = set()
+        self.exhaustive_stores: t.Set[str] = set()
+        self._scope_reads: t.Dict[nodes.Node, t.Set[str]] = (
+            parent._scope_reads if isinstance(parent, _ContextSymbols) else {}
+        )
+
+    def copy(self) -> "_ContextSymbols":
+        rv = super().copy()
+        rv.definite_stores = self.definite_stores.copy()
+        rv.early_reads = self.early_reads.copy()
+        rv.exhaustive_stores = self.exhaustive_stores.copy()
+        return rv
+
+    def store(self, name: str) -> None:
+        super().store(name)
+        self.definite_stores.add(name)
+
+    def declare_parameter(self, name: str) -> str:
+        self.definite_stores.add(name)
+        return super().declare_parameter(name)
+
+    def load(self, name: str) -> None:
+        super().load(name)
+        if name not in self.definite_stores:
+            self.early_reads.add(name)
+
+    def branch_update(self, branch_symbols: t.Sequence[Symbols]) -> None:
+        branches = t.cast(t.Sequence[_ContextSymbols], branch_symbols)
+        definite = set.intersection(*(branch.definite_stores for branch in branches))
+        self.exhaustive_stores.update(definite - self.definite_stores)
+        self.definite_stores.update(definite)
+        for branch in branches:
+            self.early_reads.update(branch.early_reads)
+        super().branch_update(branch_symbols)
+
+    def track_inner_scope(self, node: nodes.Node, **kwargs: t.Any) -> None:
+        # A child can read an outer value before it is overwritten, as in
+        # ``{% set x %}{{ x }}{% endset %}``. Reuse the frame visitor so a
+        # child's own parameters and local assignments shadow outer names.
+        if node not in self._scope_reads:
+            self._cache_scope_reads(node)
+
+        self.early_reads.update(self._scope_reads[node] - self.definite_stores)
+
+    def _cache_scope_reads(self, node: nodes.Node) -> None:
+        # Analyze descendants first to avoid recursing through nested frames.
+        pending = [node]
+        scopes = []
+        while pending:
+            child = pending.pop()
+            if child in self._scope_reads:
+                continue
+            if isinstance(child, self._scoped_nodes):
+                scopes.append(child)
+            pending.extend(child.iter_child_nodes())
+        for scope in reversed(scopes):
+            self._scope_reads[scope] = self._find_scope_reads(scope)
+
+    def _find_scope_reads(self, node: nodes.Node) -> t.Set[str]:
+        scope = _ContextSymbols(self)
+        if isinstance(node, nodes.OverlayScope):
+            # Only the context expression uses the containing frame.
+            FrameSymbolVisitor(scope).visit(node.context)
+            return scope.early_reads
+
+        if isinstance(node, nodes.For):
+            scope.declare_parameter("loop")
+            scope.analyze_node(node, for_branch="body")
+            reads = scope.early_reads
+            for branch in ("test", "else"):
+                scope = _ContextSymbols(self)
+                scope.analyze_node(node, for_branch=branch)
+                reads.update(scope.early_reads)
+            return reads
+
+        scope.analyze_node(node)
+        if isinstance(node, nodes.AssignBlock) and node.filter is not None:
+            FrameSymbolVisitor(scope).visit(node.filter)
+        if isinstance(node, (nodes.Macro, nodes.CallBlock)):
+            scope.early_reads.difference_update(
+                find_undeclared(node.body, ("caller", "kwargs", "varargs"))
+            )
+        return scope.early_reads
+
+
 class TrackingCodeGenerator(CodeGenerator):
     """We abuse the code generator for introspection."""
+
+    symbols_class = _ContextSymbols
 
     def __init__(self, environment: "Environment") -> None:
         super().__init__(environment, "<introspection>", "<introspection>")
@@ -26,14 +136,20 @@ class TrackingCodeGenerator(CodeGenerator):
         """Remember all undeclared identifiers."""
         super().enter_frame(frame)
 
-        for _, (action, param) in frame.symbols.loads.items():
-            if action == "resolve" and param not in self.environment.globals:
+        symbols = t.cast(_ContextSymbols, frame.symbols)
+        local_fallbacks = symbols.exhaustive_stores - symbols.early_reads
+        for action, param in symbols.loads.values():
+            if (
+                action == VAR_LOAD_RESOLVE
+                and param not in self.environment.globals
+                and param not in local_fallbacks
+            ):
                 self.undeclared_identifiers.add(param)
 
 
 def find_undeclared_variables(ast: nodes.Template) -> t.Set[str]:
-    """Returns a set of all variables in the AST that will be looked up from
-    the context at runtime.  Because at compile time it's not known which
+    """Returns the variables in the AST that may need a value from the
+    context at runtime.  Because at compile time it's not known which
     variables will be used depending on the path the execution takes at
     runtime, all variables are returned.
 

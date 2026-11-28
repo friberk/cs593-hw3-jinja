@@ -120,6 +120,11 @@ class Symbols:
         if self.find_ref(name) is None:
             self._define_ref(name, load=(VAR_LOAD_RESOLVE, name))
 
+    def track_inner_scope(self, node: nodes.Node, **kwargs: t.Any) -> None:
+        """Track references a scoped node needs from its containing frame."""
+        if isinstance(node, nodes.FilterBlock):
+            FrameSymbolVisitor(self).visit(node.filter, **kwargs)
+
     def branch_update(self, branch_symbols: t.Sequence["Symbols"]) -> None:
         stores: t.Set[str] = set()
 
@@ -253,22 +258,28 @@ class FrameSymbolVisitor(NodeVisitor):
         self.visit(node.test, **kwargs)
         original_symbols = self.symbols
 
-        def inner_visit(nodes: t.Iterable[nodes.Node]) -> "Symbols":
+        def inner_visit(
+            body: t.Iterable[nodes.Node], test: t.Optional[nodes.Node] = None
+        ) -> "Symbols":
             self.symbols = rv = original_symbols.copy()
 
-            for subnode in nodes:
+            if test is not None:
+                self.visit(test, **kwargs)
+
+            for subnode in body:
                 self.visit(subnode, **kwargs)
 
             self.symbols = original_symbols
             return rv
 
-        body_symbols = inner_visit(node.body)
-        elif_symbols = inner_visit(node.elif_)
-        else_symbols = inner_visit(node.else_ or ())
-        self.symbols.branch_update([body_symbols, elif_symbols, else_symbols])
+        branches = [inner_visit(node.body)]
+        branches.extend(inner_visit(elif_.body, elif_.test) for elif_ in node.elif_)
+        branches.append(inner_visit(node.else_ or ()))
+        self.symbols.branch_update(branches)
 
     def visit_Macro(self, node: nodes.Macro, **kwargs: t.Any) -> None:
         self.symbols.store(node.name)
+        self.symbols.track_inner_scope(node)
 
     def visit_Import(self, node: nodes.Import, **kwargs: t.Any) -> None:
         self.generic_visit(node, **kwargs)
@@ -293,26 +304,32 @@ class FrameSymbolVisitor(NodeVisitor):
         is visited as part of the outer scope.
         """
         self.visit(node.iter, **kwargs)
+        self.symbols.track_inner_scope(node)
 
     def visit_CallBlock(self, node: nodes.CallBlock, **kwargs: t.Any) -> None:
         self.visit(node.call, **kwargs)
+        self.symbols.track_inner_scope(node)
 
     def visit_FilterBlock(self, node: nodes.FilterBlock, **kwargs: t.Any) -> None:
-        self.visit(node.filter, **kwargs)
+        self.symbols.track_inner_scope(node, **kwargs)
 
     def visit_With(self, node: nodes.With, **kwargs: t.Any) -> None:
         for target in node.values:
             self.visit(target)
+        self.symbols.track_inner_scope(node)
 
     def visit_AssignBlock(self, node: nodes.AssignBlock, **kwargs: t.Any) -> None:
         """Stop visiting at block assigns."""
+        self.symbols.track_inner_scope(node)
         self.visit(node.target, **kwargs)
 
     def visit_Scope(self, node: nodes.Scope, **kwargs: t.Any) -> None:
         """Stop visiting at scopes."""
+        self.symbols.track_inner_scope(node)
 
     def visit_Block(self, node: nodes.Block, **kwargs: t.Any) -> None:
         """Stop visiting at blocks."""
 
     def visit_OverlayScope(self, node: nodes.OverlayScope, **kwargs: t.Any) -> None:
         """Do not visit into overlay scopes."""
+        self.symbols.track_inner_scope(node)
