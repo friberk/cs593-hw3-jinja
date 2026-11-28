@@ -5,6 +5,7 @@ import pytest
 
 from jinja2 import DictLoader
 from jinja2 import Environment
+from jinja2 import meta
 from jinja2 import nodes
 from jinja2 import pass_context
 from jinja2 import TemplateSyntaxError
@@ -737,3 +738,20 @@ class TestAutoEscape:
         """
         )
         assert tmpl.render(x=42, y=23) == "42|23|99|[1][2][3]|42"
+
+    def test_overlay_context_read_before_conditional_assignment(self):
+        class OverlayExtension(Extension):
+            tags = {"overlay"}
+
+            def parse(self, parser):
+                lineno = next(parser.stream).lineno
+                context = parser.parse_expression()
+                body = parser.parse_statements(("name:endoverlay",), drop_needle=True)
+                return nodes.OverlayScope(context, body, lineno=lineno)
+
+        env = Environment(extensions=[OverlayExtension])
+        source = (
+            "{% if flag %}{% overlay x %}body{% endoverlay %}{% set x = {} %}"
+            "{% else %}{% set x = {} %}{% endif %}"
+        )
+        assert meta.find_undeclared_variables(env.parse(source)) == {"flag", "x"}

@@ -268,6 +268,35 @@ class TestMeta:
                 {"first", "second", "third"},
                 id="multiple-elif-arms",
             ),
+            pytest.param(
+                "{% if first %}{% set x = 0 %}{% endif %}"
+                "{% if second %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"first", "second"},
+                id="partial-then-exhaustive",
+            ),
+            pytest.param(
+                "{% if first %}{% set x = 0 %}{% endif %}{{ x }}"
+                "{% if second %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"first", "second", "x"},
+                id="read-between-partial-and-exhaustive",
+            ),
+            pytest.param(
+                "{% if flag %}{% filter replace(x, 'y') %}"
+                "{% set x = 'x' %}x{% endfilter %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"flag"},
+                id="filter-argument-shadowed-by-body",
+            ),
+            pytest.param(
+                "{% if flag %}{% macro example() %}{{ kwargs }}{% endmacro %}"
+                "{{ example() }}{% set kwargs = 1 %}"
+                "{% else %}{% macro example() %}{% endmacro %}"
+                "{% set kwargs = 2 %}{% endif %}{{ kwargs }}",
+                {"flag"},
+                id="implicit-macro-parameter",
+            ),
         ],
     )
     def test_find_undeclared_variables_in_if(self, env, template, expected):
