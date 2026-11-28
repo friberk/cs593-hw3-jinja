@@ -179,6 +179,80 @@ class TestMeta:
         x = meta.find_undeclared_variables(ast)
         assert x == {"foo"}
 
+    @pytest.mark.parametrize(
+        ("template", "expected"),
+        [
+            pytest.param(
+                "{% if control == 'one' %}{% set output = 1 %}"
+                "{% elif control == 'two' %}{% set output = 2 %}"
+                "{% else %}{% set output = 3 %}{% endif %}{{ output }}",
+                {"control"},
+                id="issue-2069",
+            ),
+            pytest.param(
+                "{% if flag %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"flag"},
+                id="if-else",
+            ),
+            pytest.param(
+                "{% if first %}{% set x = 1 %}"
+                "{% elif second %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"first", "second", "x"},
+                id="missing-else",
+            ),
+            pytest.param(
+                "{% if first %}{% set x = 1 %}"
+                "{% elif second %}{{ other }}"
+                "{% else %}{% set x = 3 %}{% endif %}{{ x }}",
+                {"first", "second", "other", "x"},
+                id="elif-without-assignment",
+            ),
+            pytest.param(
+                "{% if outer %}{% if inner %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}"
+                "{% else %}{% set x = 3 %}{% endif %}{{ x }}",
+                {"outer", "inner"},
+                id="nested-exhaustive",
+            ),
+            pytest.param(
+                "{% if outer %}{% if inner %}{% set x = 1 %}{% endif %}"
+                "{% else %}{% set x = 3 %}{% endif %}{{ x }}",
+                {"outer", "inner", "x"},
+                id="nested-partial",
+            ),
+            pytest.param(
+                "{% if first %}{% set x = source %}"
+                "{% elif second %}{% set x = x + 1 %}"
+                "{% else %}{% set x = 3 %}{% endif %}{{ x }}",
+                {"first", "second", "source", "x"},
+                id="read-before-assignment-in-elif",
+            ),
+            pytest.param(
+                "{% if first %}{% set x = 1 %}"
+                "{% elif x %}{% set x = 2 %}"
+                "{% else %}{% set x = 3 %}{% endif %}{{ x }}",
+                {"first", "x"},
+                id="read-in-elif-condition",
+            ),
+            pytest.param(
+                "{% if flag %}{% set x = 1 %}"
+                "{% else %}{% set x = 2 %}{% endif %}"
+                "{% set value %}{{ x }}{% endset %}{{ value }}",
+                {"flag"},
+                id="read-from-capture-after-assignment",
+            ),
+            pytest.param(
+                "{% if flag %}{% set x %}{{ x }}{% endset %}"
+                "{% else %}{% set x = 2 %}{% endif %}{{ x }}",
+                {"flag", "x"},
+                id="read-from-capture-before-assignment",
+            ),
+        ],
+    )
+    def test_find_undeclared_variables_in_if(self, env, template, expected):
+        assert meta.find_undeclared_variables(env.parse(template)) == expected
+
     def test_find_refererenced_templates(self, env):
         ast = env.parse('{% extends "layout.html" %}{% include helper %}')
         i = meta.find_referenced_templates(ast)
